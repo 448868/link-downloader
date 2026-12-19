@@ -61,8 +61,10 @@ class SidebarMixin:
         self.nav_tasks.clicked.connect(lambda: self._go('tasks'))
         self.nav_hist = NavItem('历史记录', 'clock')
         self.nav_hist.clicked.connect(lambda: self._show_section(None))
-        self.navs = {'parse': self.nav_new, 'tasks': self.nav_tasks, 'history': self.nav_hist}
-        for n in (self.nav_new, self.nav_search, self.nav_tasks, self.nav_hist):
+        self.nav_backup = NavItem('云盘备份', 'cloud_up')
+        self.nav_backup.clicked.connect(lambda: self.backup.open_filter('all'))
+        self.navs = {'backup': self.nav_backup, 'parse': self.nav_new, 'tasks': self.nav_tasks, 'history': self.nav_hist}
+        for n in (self.nav_new, self.nav_search, self.nav_tasks, self.nav_backup, self.nav_hist):
             nl.addWidget(n)
         # 分区 + 最近下载（侧边栏收起时整块藏起来）
         self.side_lists = clear_widget()
@@ -73,21 +75,14 @@ class SidebarMixin:
         sl.setContentsMargins(0, 14, 0, 4)
         sl.setSpacing(1)
         extra = self.settings.extra
-        self.sec_headers, self.sec_boxes = {}, {}
-        for kind, title, key in ((VIDEO, '视频分区', 'sections_open'), (PAN, '网盘分区', 'pan_sections_open')):
-            head = ui.SideHeader(title, extra.get(key, True), '新建' + title)
-            head.toggled_open.connect(lambda on, k=key: self._toggle_side(k, on))
-            head.plus.clicked.connect(lambda _=False, k=kind: self._new_section(kind=k))
-            head.setContextMenuPolicy(Qt.CustomContextMenu)
-            head.customContextMenuRequested.connect(lambda pos, k=kind, h=head: self._side_header_menu(k, h.mapToGlobal(pos)))
-            sl.addWidget(head)
-            sec = clear_widget()
-            box = QVBoxLayout(sec)
-            box.setContentsMargins(0, 0, 0, 0)
-            box.setSpacing(1)
-            sl.addWidget(sec)
-            sl.addSpacing(10)
-            self.sec_headers[kind], self.sec_boxes[kind] = head, box
+        self.backup_shortcuts = {}
+        for key, title in [('active', '正在备份'), ('failed', '备份失败'), ('pending', '待云端确认')]:
+            item = NavItem(title, height=31, font_px=13)
+            item.setCheckable(False)
+            item.clicked.connect(lambda _=False, k=key: self.backup.open_filter(k))
+            self.backup_shortcuts[key] = item
+            sl.addWidget(item)
+        sl.addSpacing(12)
         self.recent_header = ui.SideHeader('最近下载', extra.get('recents_open', True))
         self.recent_header.toggled_open.connect(lambda on: self._toggle_side('recents_open', on))
         sl.addWidget(self.recent_header)
@@ -96,7 +91,8 @@ class SidebarMixin:
         self.recent_box.setContentsMargins(0, 0, 0, 0)
         self.recent_box.setSpacing(1)
         sl.addWidget(rc)
-        self.expanded_sections = set()
+        self.recent_header.hide()
+        rc.hide()
         self.side_scroll = scroll_area(side, bar='fluent')
         v.addWidget(self.side_scroll, 1)
         foot = QVBoxLayout()
@@ -178,45 +174,25 @@ class SidebarMixin:
             return
         self._side_gen += 1
         gen = self._side_gen
-        opened = {kind: head.open for kind, head in self.sec_headers.items()}
-        expanded = set(self.expanded_sections)
-        recents_open = self.recent_header.open
+        recents_open = not self.recent_header.isHidden() and self.recent_header.open
         h = self.history
 
         def work():
             secs = h.sections()
-            trees = {}
-            for sec in secs:
-                if sec['id'] in expanded and opened.get(sec['kind']):
-                    trees[sec['id']] = (h.recent('', limit=5, section=sec['id']) if sec['kind'] == VIDEO
-                                        else h.parses('', limit=8, section=sec['id']))
             recents = h.recent('', limit=16, kind=VIDEO) if recents_open else []
             more = recents_open and h.count(kind=VIDEO) > len(recents)
-            return secs, trees, recents, more
+            return secs, recents, more
 
         def done(res):
             if gen == self._side_gen:          # 后面又触发了新的刷新：这次的结果已经过时
-                self._apply_sidebar(*res, opened, recents_open)
+                self._apply_sidebar(*res, recents_open)
         self._bg(work, done, '读取侧边栏')
 
-    def _apply_sidebar(self, secs, trees, recents, more, opened, recents_open):
+    def _apply_sidebar(self, secs, recents, more, recents_open):
         """只增删改变化的条目（见 sync_layout），滚动位置保持不动。"""
         self.sections = {s['id']: s for s in secs}
         vbar = self.side_scroll.verticalScrollBar()
         pos = vbar.value()
-        for kind, box in self.sec_boxes.items():
-            desired = []
-            for sec in secs:
-                if sec['kind'] != kind or not opened.get(kind) or sec.get('hidden'):
-                    continue
-                desired.append((('sec', sec['id']), (sec['name'], sec['icon'], sec['count'], sec['builtin']),
-                                lambda sec=sec: self._section_item(sec), None))
-                if sec['id'] in trees:
-                    kids = self._tree_items(sec, trees[sec['id']])
-                    desired.append((('tree', sec['id']), tuple((k, sig) for k, sig, _make, _upd in kids),
-                                    lambda kids=kids: self._tree_box(kids),
-                                    lambda w, kids=kids: sync_layout(w.layout(), kids)))
-            sync_layout(box, desired)
         desired = [(('rec', h['id']), self._rec_sig(h), lambda h=h: self._record_row(h), None) for h in recents]
         if recents_open and not recents:
             if ui.tips_on():

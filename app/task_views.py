@@ -3,6 +3,7 @@ import os
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 from . import core, ffprog, icons, theme, logsafe, ui
+from .history import video_key
 from .cloud_ui import task_cloud_text
 from .theme import c
 from .ui import Card, HLine, IconButton, PlatformTag, ProgressLine
@@ -76,6 +77,7 @@ class TaskView(Card):
                 self.cover.set_pixmap(win.thumbs.get(url))
             elif url:
                 win.thumbs.request(url, task.video.info.get('webpage_url') or task.video.url)
+            win.thumbs.remember(url, video_key(task.video.info))
             h.addWidget(self.cover, 0, Qt.AlignTop)
             col = QVBoxLayout()
             col.setSpacing(6)
@@ -261,7 +263,7 @@ class TaskHint(QWidget):
     KINDS = {
         'burned': ('下到的是弹幕版：弹幕已经画进视频里了，没有另外留原视频。不想要弹幕的话，可以在这里改：', [
             ('以后只要原视频', 'save_danmaku', False,
-             '以后下 B站 视频不带弹幕（输入框下面的「弹幕」关掉了）。刚才这个视频：再点一次「下载」，就是没有弹幕的'),
+             '以后下 B站 视频不带弹幕（已关闭下载弹幕）。刚才这个视频：再点一次「下载」，就是没有弹幕的'),
             ('以后两个都留', 'keep_original', True, '以后原视频和弹幕版都会留下（设置 → 字幕与弹幕 里可以改）'),
             ('就要弹幕版', '', None, '')]),
         'subs': ('字幕存成了和视频同名的 .srt 文件，放在一起：用 PotPlayer、VLC、MPC-HC 打开视频会自动显示。'

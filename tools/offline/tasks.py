@@ -106,6 +106,7 @@ class TaskEventsTest(unittest.TestCase):
         from app import task_events
         h = mock.Mock(history=None, _batch_done=0)
         h.settings.notify_done = False
+        h.use_cd2 = False
         h.cloud_account.return_value = 'A'
         t = types.SimpleNamespace(id=1, status=core.RUNNING, cloud=True, cloud_account='A', filepath='x')
         previous = {}

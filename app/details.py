@@ -34,6 +34,8 @@ def codec_name(raw, audio=False):
 def collect(info, option=None):
     """下载时从解析结果里记下来的：{author, pub, date, dur, views, likes, desc, tags, thumb, id, w, h, fps, vc, ac, hdr}，没有的就不写。"""
     out = {'author': info.get('uploader') or info.get('channel') or info.get('creator') or '',
+           'uid': str(info.get('channel_id') or info.get('uploader_id') or ''),
+           'cid': str(info.get('cid') or ''),
            'author_url': info.get('uploader_url') or info.get('channel_url') or '',
            'id': str(info.get('id') or ''), 'dur': round(_num(info.get('duration')), 1),
            'views': int(_num(info.get('view_count'))), 'likes': int(_num(info.get('like_count'))),

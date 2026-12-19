@@ -19,7 +19,7 @@ from PySide6.QtGui import (
     QPainter, QShortcut,
 )
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit,
+    QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit,
     QPushButton, QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 from . import (
@@ -45,7 +45,7 @@ from .ui import (
     Card, Chip, Combo, Composer, HLine, IconButton, NavItem, PlatformTag, ProgressLine, SelectButton, Spark,
     sync_layout,
 )
-from .widgets import CoverDialog, CoverView, ElidedLabel, ShrinkLabel, ThumbLoader, cover_url, save_cover_bytes
+from .widgets import CoverDialog, CoverView, HistoryCover, ElidedLabel, ShrinkLabel, ThumbLoader, cover_url, save_cover_bytes
 from . import ui_kit
 from .fmt import fmt_duration, fmt_speed, fmt_ago
 from .ui_kit import (
@@ -85,6 +85,7 @@ class Bridge(QObject):
     core_latest = Signal()               # 查过了，内核已经是最新版本
     core_retry = Signal(str)             # 「更新内核后重试」下载完成（参数是错误信息，空 = 成功）
     parse_status = Signal(int, str)      # 解析前的准备工作（如下载 YouTube 组件）显示在卡片上
+    backup_changed = Signal()
     ui_call = Signal(object)             # 后台线程干完活，把一个函数交回界面线程执行
     app_update = Signal(object)
 
@@ -259,6 +260,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.settings_panel = None
         self.library_covers = None
         self.search_panel = None
+        self.hist_platform = None
         self.hist_section = None         # 历史记录页只看某个分区（None = 全部）
         self.hist_kind = None            # 历史记录页只看视频 / 网盘（None = 两类都看）
         self.hist_mode = 'parses'        # 历史记录页：parses 解析记录 / downloads 下载好的视频
@@ -372,7 +374,9 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.stack = QStackedWidget()
         right.addWidget(self.stack, 1)
         root.addLayout(right, 1)
-        self.pages = {'parse': self._build_parse_page(), 'tasks': self._build_tasks_page(),
+        from .backup import BackupPage
+        self.backup = BackupPage(self)
+        self.pages = {'backup': self.backup, 'parse': self._build_parse_page(), 'tasks': self._build_tasks_page(),
                       'history': self._build_history_page(), 'log': self._build_log_page()}
         for w in self.pages.values():
             self.stack.addWidget(w)
@@ -418,6 +422,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self._pick_history(False)
         self.page = page
         self.stack.setCurrentWidget(self.pages[page])
+        if page == 'backup':
+            self.backup.reload()
         for key, n in self.navs.items():
             n.setChecked(key == page)
         if page == 'history':
@@ -430,7 +436,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
     # ------------------------------------------------------------ 后退 / 前进（鼠标侧键、Alt+← / Alt+→）
     def _nav_state(self):
         """现在看的是哪一页（历史记录页还要记住看的是哪个分区、哪一类）"""
-        hist = (self.hist_mode, self.hist_kind, self.hist_section) if self.page == 'history' else None
+        hist = (self.hist_mode, self.hist_kind, self.hist_section, self.hist_platform) if self.page == 'history' else None
         return (self.page, self.fresh if self.page == 'parse' else None, hist)
 
     def _nav_push(self):
@@ -456,7 +462,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.fresh = fresh
             self._update_parse_mode()
         if hist is not None:
-            self.hist_mode, self.hist_kind, self.hist_section = hist
+            self.hist_mode, self.hist_kind, self.hist_section, self.hist_platform = hist
         self._go(page, _nav=True)
 
     @staticmethod
@@ -512,6 +518,7 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         self.tasks_status = ElidedLabel('', 'meta')
         head = self._page_header('下载', [
             button('全部暂停', self._pause_all, icon='pause'), button('全部继续', self._resume_all, icon='play'),
+            button('批量取消', self._batch_cancel, icon='x'),
             button('清除已结束', self._clear_finished, icon='trash')], self.tasks_status)
         v.addWidget(centered(head, COLUMN, (32, 0, 32, 0)))
         col = clear_widget()
@@ -837,6 +844,78 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             n += pc['paused']
         self.notify(f'已继续 {n} 个任务' if n else '没有暂停的任务')
 
+    def _batch_cancel(self):
+        # Snapshot only the tasks the user can see and confirm. Recheck before canceling.
+        entries = []
+        for task in reversed(self.manager.tasks):
+            if task.status in task_store.UNFINISHED:
+                entries.append((task, False, task.status == core.PAUSED,
+                                f'{core.STATUS_TEXT[task.status]}  ·  {task.video.title}'))
+        for batch in reversed(self.pan_batches.values()):
+            counts = batch.stats(self.pan)
+            if counts['active'] or counts['paused']:
+                entries.append((batch, True, not counts['active'],
+                                f'{batch.provider_name}  ·  {batch.title}（整批）'))
+        if not entries:
+            self.notify('没有可取消的下载任务')
+            return
+
+        dlg = ui.Dialog(self.central, '批量取消下载',
+                        '勾选要停止的任务。取消会清理未完成的视频分片，已下载的文件会保留。', width=620)
+        listing = QListWidget()
+        listing.setSelectionMode(QListWidget.NoSelection)
+        listing.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        listing.setMinimumHeight(120)
+        listing.setMaximumHeight(330)
+        dlg.pref = (620, min(520, max(330, 190 + len(entries) * 36)))
+        for _, _, _, title in entries:
+            item = QListWidgetItem(title, listing)
+            item.setCheckState(Qt.Unchecked)
+            item.setSizeHint(QSize(0, max(32, listing.fontMetrics().height() + 12)))
+            item.setToolTip(title)
+        dlg.body.addWidget(listing)
+        dlg.add_button('返回')
+        confirm = dlg.add_button('取消所选', 'cancel', 'danger')
+
+        def update_count():
+            count = sum(listing.item(i).checkState() == Qt.Checked for i in range(len(entries)))
+            confirm.setText(f'取消所选（{count}）')
+            confirm.setEnabled(count > 0)
+
+        def select(mode):
+            listing.blockSignals(True)
+            for i, (_, _, paused, _) in enumerate(entries):
+                chosen = mode == 'all' or (mode == 'paused' and paused)
+                listing.item(i).setCheckState(Qt.Checked if chosen else Qt.Unchecked)
+            listing.blockSignals(False)
+            update_count()
+
+        for text, mode in [('全选', 'all'), ('只选暂停', 'paused'), ('清空选择', 'none')]:
+            dlg.left.addWidget(button(text, lambda _, m=mode: select(m), 'link'))
+        listing.itemChanged.connect(update_count)
+        update_count()
+        if dlg.exec() != 'cancel':
+            return
+
+        count = 0
+        current = {id(t) for t in self.manager.tasks}
+        for i, (entry, is_batch, _, _) in enumerate(entries):
+            if listing.item(i).checkState() != Qt.Checked:
+                continue
+            if is_batch:
+                if self.pan_batches.get(entry.id) is not entry:
+                    continue
+                counts = entry.stats(self.pan)
+                if not (counts['active'] or counts['paused']):
+                    continue
+                self.pan_delete_batch(entry, delete_files=False)
+            elif id(entry) in current and entry.status in task_store.UNFINISHED:
+                self.manager.cancel(entry)
+            else:
+                continue
+            count += 1
+        self.notify(f'已请求取消 {count} 项下载' if count else '所选任务已结束')
+
     def _clear_finished(self):
         for t in list(self.manager.tasks):
             if t.status in (core.DONE, core.EXISTS, core.CANCELED):
@@ -863,6 +942,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
         for r in self.rows.values():
             if r.video and video_key(r.video.info) == key:
                 self._update_badge(r)
+        if self.page == 'backup':
+            self.backup.reload()
         self._refresh_sidebar(300)          # 一批任务同时完成：合并成一次刷新
         if self.page == 'history':
             self._refresh_history()
@@ -1023,6 +1104,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.chip_hdr.setChecked(s.show_hdr)
             self.chip_hdr.blockSignals(False)
             self.chip_hdr.update()
+        if key in ('cd2_delete_over_limit', 'cd2_limit_gib', 'cd2_sync_metadata') and self.cd2_queue:
+            self.cd2_queue.wake.set()
         if key in ('codec_preference', 'show_hdr'):
             for row in self.rows.values():
                 if row.state == 'ok':
@@ -1032,9 +1115,10 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             for row in self.rows.values():
                 if row.state == 'ok':
                     self._render_result(row)
-        elif key in ('save_cover', 'save_danmaku', 'save_subs') or (key == 'cloud_upload' and self.chip_cloud):
-            chip = {'save_cover': self.chip_cover, 'save_danmaku': self.chip_dm, 'save_subs': self.chip_sub,
-                    'cloud_upload': self.chip_cloud}[key]
+        elif key in ('cloud_upload', 'cd2_upload', 'cloud_service'):
+            self._cloud_sync_chip()
+        elif key in ('save_cover', 'save_danmaku', 'save_subs'):
+            chip = {'save_cover': self.chip_cover, 'save_danmaku': self.chip_dm, 'save_subs': self.chip_sub}[key]
             chip.blockSignals(True)
             chip.setChecked(getattr(s, key))
             chip.blockSignals(False)
@@ -1079,6 +1163,8 @@ class MainWindow(CloudMixin, PanMixin, TgMixin, SniffMixin, UpdateMixin, BiliMix
             self.settings.save()
         except OSError as e:
             log.warning('保存设置失败: %s', e)
+            return False
+        return True
 
     def _minute_tick(self):
         """每分钟一次：发现定时器「断档」（电脑睡了一觉）就补做醒来要做的事；再看要不要定期查新版本。"""

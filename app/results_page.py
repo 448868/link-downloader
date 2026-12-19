@@ -170,14 +170,16 @@ class ResultsPage:
         self.composer.plus.setToolTip('粘贴、从文件导入链接、识别二维码…')
         self.composer.plus.clicked.connect(self._plus_menu)
         self.composer.edit.image_pasted.connect(lambda img: self._qr_from_images([img], '截图'))      # Ctrl+V 粘贴截图
-        self.chip_cover = Chip('封面', 'image', checkable=True, tip='下载视频时，把封面另存为与视频同名的 JPG')
+        self.chip_cover = Chip('另存封面', 'image', checkable=True, tip='下载视频时，把封面另存为与视频同名的 JPG')
         self.chip_dm = Chip('弹幕', 'danmaku', checkable=True, tip=danmaku_chip_tip(self.settings))
         self.chip_sub = Chip('字幕', 'subtitles', checkable=True,
-                             tip='同时下载字幕（B站 CC 字幕、YouTube 字幕等，SRT 格式；语言可在设置里选）')
+                             tip='下载可用字幕，默认作为可切换轨道写入视频；语言可在设置里选')
         for chip, key in ((self.chip_cover, 'save_cover'), (self.chip_dm, 'save_danmaku'), (self.chip_sub, 'save_subs')):
             chip.setChecked(getattr(self.settings, key))
             chip.toggled.connect(lambda on, k=key: self._toggle_setting(k, on))
             self.composer.left.addWidget(chip)
+        self.chip_dm.hide()
+        self.chip_cover.hide()
         self.chip_hdr = Chip('HDR', 'sun', checkable=True,
                              tip='打开：清晰度列表里多出 HDR / 杜比视界版本（任何电脑都能下载，在 HDR 屏幕上看效果最好）；关闭：只列普通版本')
         self.chip_hdr.setChecked(self.settings.show_hdr)
@@ -574,6 +576,7 @@ class ResultsPage:
                            core.short_summary(video.info, video.options, fmt_duration(video.duration)))
         if row.cover_url:
             self.thumbs.request(row.cover_url, video.info.get('webpage_url') or row.url)
+            self.thumbs.remember(row.cover_url, video_key(video.info))
         if row.auto_download:
             row.auto_download = False
             self._download_row(token, quiet=True)
@@ -1047,6 +1050,8 @@ class ResultsPage:
 
     # ------------------------------------------------------------ 封面
     def _on_thumb_loaded(self, url):
+        if url.startswith('history:'):
+            return
         pm = self.thumbs.get(url)
         for row in self.rows.values():
             if row.state == 'ok' and row.cover_url == url and row.cover is not None and shiboken6.isValid(row.cover):
@@ -1167,6 +1172,7 @@ class ResultsPage:
                 return False
             overwrite = again
         task = core.DownloadTask(row.video, option, self.settings.download_dir, save_cover=self.settings.save_cover)
+        task.cd2_target = self.cd2_target()
         task.cloud = self.cloud_wanted()
         task.cloud_account = self.cloud_account() if task.cloud else ''
         task.overwrite = overwrite
@@ -1212,6 +1218,7 @@ class ResultsPage:
         if not dlg.exec():
             return
         task = core.DownloadTask(row.video, dlg.option, self.settings.download_dir, save_cover=self.settings.save_cover)
+        task.cd2_target = self.cd2_target()
         task.cloud = self.cloud_wanted()
         task.cloud_account = self.cloud_account() if task.cloud else ''
         task.section, task.precise = dlg.section, dlg.precise

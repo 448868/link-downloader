@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import threading
+import subprocess
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
@@ -11,7 +12,7 @@ from PySide6.QtCore import QObject, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
-from .config import DATA
+from .config import DATA, ffmpeg_dir
 from .theme import c
 from .ui import plain_tip
 
@@ -162,8 +163,11 @@ class ThumbLoader(QObject):
         self._pending = set()
         self._images = {}
         self._writes = 0
+        self._history_keys = {}
+        self._frame_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='history-frame')
         self._signal = _ThumbSignal()
         self._signal.done.connect(self._on_done)
+        self._signal.history_ready.connect(self._history_ready)
         self.pool.submit(self._trim_cache)
 
     def get(self, url):
@@ -177,6 +181,41 @@ class ThumbLoader(QObject):
             return
         self._pending.add(url)
         self.pool.submit(self._fetch, url, referer)
+
+    def remember(self, url, key):
+        if not url or not key or url in self.failed:
+            return
+        if self.get(url) is not None:
+            self.pool.submit(self._save_history, 'history:' + key, self.get(url).toImage())
+        elif url in self._pending:
+            self._history_keys.setdefault(url, set()).add('history:' + key)
+
+    def _save_history(self, key, image):
+        from PySide6.QtCore import QBuffer, QIODevice
+        data = QBuffer()
+        data.open(QIODevice.WriteOnly)
+        if image.save(data, 'JPG', 88):
+            self._store_raw(key, bytes(data.data()))
+            self._signal.history_ready.emit(key, image)
+
+    def _history_ready(self, key, image):
+        self._images[key] = image
+        self._on_done(key, True)
+
+    def request_history(self, key, path):
+        if key not in self._pending:
+            self._pending.add(key)
+            self._frame_pool.submit(self._read_history, key, path)
+
+    def _read_history(self, key, path):
+        try:
+            img = QImage.fromData(self.raw_data(key) or b'')
+            if img.isNull() and path and os.path.isfile(path):
+                img = local_preview(path)
+            if not img.isNull():
+                self._images[key] = compose_thumb(img)
+        finally:
+            self._signal.done.emit(key, key in self._images)
 
     def release(self, keep=()):
         """清空解析结果时：不再显示的缩略图马上释放（keep：还在用的地址）。"""
@@ -274,18 +313,77 @@ class ThumbLoader(QObject):
     def _on_done(self, url, ok):
         self._pending.discard(url)
         img = self._images.pop(url, None)
+        aliases = self._history_keys.pop(url, ())
         if ok and img is not None:
+            self.failed.discard(url)
+            for key in aliases:
+                self.pool.submit(self._save_history, key, img)
             pm = QPixmap.fromImage(img)
             pm.setDevicePixelRatio(2.0)
             self.pixmaps[url] = pm
             while len(self.pixmaps) > MAX_THUMBS:
                 self.pixmaps.popitem(last=False)
         else:
-            self.failed.add(url)
+            if not url.startswith('history:'):
+                self.failed.add(url)
         self.loaded.emit(url)
 
 
+def local_preview(path):
+    stem, ext = os.path.splitext(path)
+    for suffix in ('.jpg', '.jpeg', '.webp', '.png'):
+        try:
+            if os.path.getsize(stem + suffix) <= MAX_COVER_BYTES:
+                img = QImage(stem + suffix)
+                if not img.isNull():
+                    return img
+        except OSError:
+            pass
+    directory = ffmpeg_dir()
+    if not directory or ext.lower() not in ('.mp4', '.mkv', '.mov', '.webm', '.flv', '.m4v', '.avi', '.ts'):
+        return QImage()
+    try:
+        result = subprocess.run(
+            [os.path.join(directory, 'ffmpeg.exe'), '-nostdin', '-v', 'error', '-protocol_whitelist', 'file',
+             '-format_whitelist', 'mov,matroska,webm,flv,avi,mpegts', '-threads', '1', '-i', path,
+             '-an', '-frames:v', '1', '-vf', 'scale=320:180:force_original_aspect_ratio=decrease,thumbnail=24',
+             '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=6,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        return QImage.fromData(result.stdout)
+    except (OSError, subprocess.TimeoutExpired):
+        return QImage()
+
+
+class HistoryCover(CoverView):
+    def __init__(self, loader, key, path=''):
+        super().__init__(112, 63)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.set_placeholder('视频')
+        self.loader, self.key, self.path = loader, 'history:' + key, path
+        self.requested = False
+        loader.loaded.connect(self._loaded)
+
+    def _loaded(self, key):
+        if key != self.key:
+            return
+        pm = self.loader.get(key)
+        if pm is not None:
+            self.set_pixmap(pm)
+
+    def paintEvent(self, event):
+        if not self.requested:
+            self.requested = True
+            pm = self.loader.get(self.key)
+            if pm is not None:
+                self._pm = pm
+            else:
+                self.loader.request_history(self.key, self.path)
+        super().paintEvent(event)
+
+
 class _ThumbSignal(QObject):
+    history_ready = Signal(str, QImage)
     done = Signal(str, bool)
 
 

@@ -1,5 +1,7 @@
 # 网盘下载核心（pan-engine）
 
+Windows 定制版中的这个 Go 组件负责网盘分享下载。CloudDrive 2 上传、校验和清单同步由桌面端 Python 模块负责，见 [开发交接](../HANDOFF.md)。pan/docs 内为引擎的历史设计和阶段验收。
+
 原来的 [PanDL 网盘下载器](https://github.com/MoyerZhang-Claude/cloud-drive-link-parsing) 的核心部分（Go 编写），合并进「链接解析下载器」后，
 编译成后台进程 `pan-engine.exe`，由电脑版界面（`app/pan.py`）启动和调用。原项目的 Wails 外壳和 Vue 界面没有搬过来。
 

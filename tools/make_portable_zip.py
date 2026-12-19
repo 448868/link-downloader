@@ -17,8 +17,8 @@ OLD_EXE_NAME = FOLDER_NAME + '.exe'      # 2.7.0 及以前的 exe 名，不能�
 
 # 个人数据：文件名 / 文件夹名（不区分大小写）
 _PERSONAL_FILES = re.compile(r'^(config\.json|history\.db(-journal|-wal|-shm)?|tasks\.json|retry_urls\.json|comment_exports\.json'
-                             r'|token\.bin|client\.json|accounts\.dat|bilibili[^/\\]*\.(bin|txt|json)|[^/\\]+\.log)$', re.I)
-_PERSONAL_DIRS = {'cookies', 'logs', 'avatar', 'core_update', 'gdrive', 'pan', 'browser_profile'}
+                             r'|jobs\.json|token\.bin|client\.json|accounts\.dat|bilibili[^/\\]*\.(bin|txt|json)|[^/\\]+\.log)$', re.I)
+_PERSONAL_DIRS = {'cookies', 'logs', 'avatar', 'core_update', 'gdrive', 'cd2', 'pan', 'browser_profile'}
 
 
 def find_personal(folder):

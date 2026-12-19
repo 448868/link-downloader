@@ -201,7 +201,7 @@ class RecentDirsTest(unittest.TestCase):
         self.assertEqual(win.settings.recent_dirs, [])
         with patch.object(QFileDialog, 'getExistingDirectory', side_effect=[a, b, '']):
             win._choose_dir()
-            SettingsPanel._change_dir(types.SimpleNamespace(win=win, s=win.settings, dir_desc=win.folder_btn))
+            SettingsPanel._change_dir(types.SimpleNamespace(win=win, s=win.settings, dir_desc=win.folder_btn, refresh_archive_layout=lambda: None))
             win._choose_dir()
         win.settings = config.Settings.load()
         self.assertEqual(win.settings.download_dir, b)
@@ -211,6 +211,7 @@ class RecentDirsTest(unittest.TestCase):
 
         tasks = []
         win.manager = types.SimpleNamespace(tasks=tasks, add=tasks.append)
+        win.cd2_target = lambda: None
         win.cloud_wanted = lambda: False
         win.task_row, win.rows = {}, {}
         opt = types.SimpleNamespace(kind='video', size=1, selection='A')
@@ -1039,6 +1040,7 @@ class PanSubmissionTest(unittest.TestCase):
         win.notice = Mock()
         win.cloud_wanted, win.cloud_flag_batch = Mock(return_value=True), Mock()
         win.cloud_account = Mock(return_value='owner')
+        win.cd2_target = Mock(return_value=None)
         win.pan.tasks_changed.connect(win._pan_on_tasks)
         return win
 

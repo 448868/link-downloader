@@ -7,4 +7,6 @@ PySide6-Essentials==6.12.0
 pyinstaller==6.22.3
 requests==2.34.2
 segno==1.6.6
+grpcio==1.86.0
+protobuf==7.37.0
 zxing-cpp==3.2.2           # 识别图片里的二维码（网盘分享海报、截图）

@@ -19,7 +19,9 @@ def on_status_changed(host, task, prev, warning):
         if host.history and task.filepath:
             # 写历史（要读文件大小、写数据库）放到后台，写完再更新「已下载」标记、侧边栏和历史页
             host._bg(lambda: host.history.add(task), lambda _r: host._download_recorded(task), '写入下载历史')
-        if getattr(task, 'cloud', False) and task.cloud_account and task.cloud_account == host.cloud_account():
+        if s == core.DONE and getattr(task, 'cd2_target', None) and task.cd2_target == host.cd2_target():
+            host.cloud_upload_task(task)
+        elif not getattr(host, 'use_cd2', False) and getattr(task, 'cloud', False) and task.cloud_account and task.cloud_account == host.cloud_account():
             host.cloud_upload_task(task)
         if s == core.DONE:
             host._batch_done += 1

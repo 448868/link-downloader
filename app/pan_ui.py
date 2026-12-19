@@ -987,6 +987,7 @@ class PanCard(Card):
             first = res.get('title') or picked[0]['name']
             title = f'{first} 等 {len(picked)} 项'
         save_dir = self.save_dir
+        cd2_target = self.win.cd2_target()
         owner = self.win.cloud_account() if self.win.cloud_wanted() else ''
 
         def done(r, err):
@@ -1008,7 +1009,7 @@ class PanCard(Card):
             errors = r.get('errors') or []
             if added:
                 if not self.win.pan_new_batch(self if shiboken6.isValid(self) else None, self.provider, self.link,
-                                              self.pwd, title, save_dir, added, owner=owner):
+                                              self.pwd, title, save_dir, added, owner=owner, cd2_target=cd2_target):
                     return
                 if self.provider == 'torrent':      # 一个种子一个任务（里面是勾选的那些文件）
                     self.win.notify(f'已开始下载：{title}', 'ok')
@@ -1777,7 +1778,7 @@ class PanMixin:
                 card.on_add_progress(data)
 
     # ---- 批次
-    def pan_new_batch(self, card, provider, link, pwd, title, save_dir, added, *, recovered=False, owner=''):
+    def pan_new_batch(self, card, provider, link, pwd, title, save_dir, added, *, recovered=False, owner='', cd2_target=None):
         receipt = added[0].get('batchId')
         ids = [t['id'] for t in added]
         url = card.share_url() if card is not None else link.get('url', '')
@@ -1809,7 +1810,11 @@ class PanMixin:
                 self._pan_receipts[receipt] = b.id
             self._pan_add_view(b)
         b._awaiting_reply = recovered
-        if not recovered and owner and self.cloud_wanted() and owner == self.cloud_account():
+        if not recovered and cd2_target and cd2_target == self.cd2_target():
+            b.cd2_target = cd2_target
+            if b.state == 'done' and all(self.pan.tasks.get(i, {}).get('status') == COMPLETED for i in ids):
+                self.cloud_batch_finished(b)
+        elif not recovered and owner and self.cloud_wanted() and owner == self.cloud_account():
             self.cloud_flag_batch(b.id)
             if b.state == 'done' and all(self.pan.tasks.get(i, {}).get('status') == COMPLETED for i in ids):
                 self.cloud_batch_finished(b)

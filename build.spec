@@ -7,6 +7,7 @@ datas = [('app/icon.ico', 'app'), ('app/fonts', 'app/fonts')] + collect_data_fil
 # 记下自带的 yt-dlp 版本：在线更新过的内核只有比它新时才用（app/core_update.py）
 import os  # noqa: E402
 import yt_dlp.version as _ytv  # noqa: E402
+datas += collect_data_files('grpc', includes=['**/roots.pem'])
 work = os.environ['LD_BUILD']
 datas.append((os.path.join(work, 'assets', 'build-info.txt'), '.'))
 datas += [(os.path.join('notices', name + '.txt'), 'notices') for name in ('common', 'windows')]
@@ -26,7 +27,7 @@ with open(os.path.join(work, 'bundled_deps.json'), 'w', encoding='utf-8') as _f:
     json.dump(_deps, _f)
 datas.append((os.path.join(work, 'bundled_deps.json'), '.'))
 
-excludes = ['tkinter', 'unittest', 'pydoc', 'PySide6.QtNetwork', 'PySide6.QtQml', 'PySide6.QtQuick',
+excludes = ['grpc_tools', 'tkinter', 'unittest', 'pydoc', 'PySide6.QtNetwork', 'PySide6.QtQml', 'PySide6.QtQuick',
             'PySide6.QtSql', 'PySide6.QtTest', 'PySide6.QtXml', 'PySide6.QtOpenGL', 'PySide6.QtPdf',
             'PySide6.QtDBus', 'PySide6.QtConcurrent', 'PySide6.QtPrintSupport']
 

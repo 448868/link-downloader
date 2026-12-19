@@ -239,7 +239,7 @@ class Settings:
     fragment_threads: int = 8     # 分片格式（HLS / DASH）同时下几片
     connections: int = 8          # 直链格式每个文件同时用几条连接（多连接下载，1 = 不用）
     filename_template: str = 'title_quality'
-    codec_preference: str = 'compat'
+    codec_preference: str = 'best'
     proxy: str = ''               # 空 = 跟随系统代理
     login_browser: str = ''       # 登录网站用哪个浏览器：空 = 自动（Edge 优先）/ Edge / Chrome / Brave（app/browser.py）
     cookie_mode: str = 'none'
@@ -252,8 +252,8 @@ class Settings:
     notify_done: bool = True      # 下载完成时系统通知
     notify_sound: bool = True     # 全部下载完成时提示音
     open_dir_when_done: bool = False
-    save_danmaku: bool = False    # 下 B站 视频时要不要弹幕。2.8 起默认不要（以前默认下成弹幕版，#32）；老用户存过的设置不变
-    burn_danmaku: bool = True     # 另外生成弹幕画进视频的高帧率「弹幕版」，任何播放器都流畅
+    save_danmaku: bool = False    # 归档默认不下载弹幕
+    burn_danmaku: bool = False     # 另外生成弹幕画进视频的高帧率「弹幕版」，任何播放器都流畅
     danmaku_fps: int = 60
     danmaku_area: int = 75        # 弹幕显示范围（DANMAKU_AREAS）
     danmaku_4k_60: bool = True    # 4K 及以上的视频，弹幕版最高 60 帧（4K 120 帧软件编码极慢，很多设备硬件解码不了）
@@ -267,6 +267,16 @@ class Settings:
     auto_core_update: bool = True   # 有新内核时在后台直接下载，重启后生效
     core_channel: str = 'stable'    # 内核更新通道：stable 稳定版 / nightly 预览版
     show_hdr: bool = True           # 解析结果里列出 HDR / 杜比视界版本
+    cloud_service: str = 'google'
+    cd2_url: str = 'http://127.0.0.1:19798'
+    cd2_configured: bool = False
+    cd2_scope = ''  # Runtime-only display value from GetApiTokenInfo, never a saved target.
+    cd2_upload: bool = False
+    cd2_keep_local: bool = True
+    cd2_delete_over_limit: bool = False
+    archive_revision: int = 11
+    cd2_sync_metadata: bool = True
+    cd2_limit_gib: int = 10
     douyin_live: bool = True        # 抖音图文：在后台用浏览器打开帖子，找出实况图的动态部分（见 webpage.py）
     cloud_upload: bool = False      # 输入框下的「云盘」开关：下载完同时上传到谷歌云盘
     cloud_keep_local: bool = True   # 上传完保留本地文件（关掉则移到回收站）
@@ -274,7 +284,7 @@ class Settings:
     skip_app_version: str = ''      # 用户选了「跳过这个版本」的版本号
     save_subs: bool = True        # 字幕（B站 CC / YouTube 等）
     sub_langs: str = 'zh_orig'
-    embed_subs: bool = False      # 把字幕放进视频文件里（播放器的字幕菜单里开关），不另存 .srt
+    embed_subs: bool = True      # 把字幕放进视频文件里（播放器的字幕菜单里开关），不另存 .srt
     sub_hint_shown: bool = False  # 「字幕怎么显示」提醒过了（只提醒一次）
     yt_api_key: str = ''          # YouTube Data API v3 密钥（可选，抓 YouTube 评论用官方接口）
     font_scale: int = 100         # 设置 → 字体：整体字号（%）
@@ -299,6 +309,11 @@ class Settings:
     @classmethod
     def load(cls):
         data = read_json(CONFIG_PATH, dict)
+        data.setdefault('cd2_configured', bool(data.get('cd2_root')))
+        if data and 'archive_revision' not in data and data.get('cloud_service') == 'cd2':
+            # Migrate the v10 CD2 profile once. Subsequent explicit choices survive restarts.
+            data.update(embed_cover=True, save_cover=False, save_subs=True, embed_subs=True,
+                        save_danmaku=False, burn_danmaku=False, cd2_sync_metadata=True)
         s = cls()
         choices = dict(filename_template=FILENAME_TEMPLATES, codec_preference=CODEC_PREFERENCES,
                        sub_langs=SUB_LANG_MODES, danmaku_area=DANMAKU_AREAS, subfolder=SUBFOLDER_MODES,

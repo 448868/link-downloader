@@ -33,13 +33,13 @@ BUILTIN_SECTIONS = [('bilibili', 'B站', 'brand_bilibili', VIDEO), ('x', 'X', 'b
                     ('telegram', 'Telegram', 'brand_telegram', PAN),       # 5：Telegram 频道（2.6.0）
                     ('torrent', 'BT 种子', 'magnet', PAN),                    # 6：磁力链接 / BT 种子（2.7.0）
                     ('pikpak', 'PikPak', 'brand_pikpak', PAN)]               # 7：PikPak 分享（2.8.0）
-PLATFORM_KEYS = {'B站': 'bilibili', 'B站番剧': 'bilibili', 'X': 'x', 'YouTube': 'youtube', '抖音': 'douyin', '快手': 'kuaishou',
+PLATFORM_KEYS = {'BilibiliCheese': 'bilibili', 'Bilibili': 'bilibili', 'B站': 'bilibili', 'B站番剧': 'bilibili', 'X': 'x', 'YouTube': 'youtube', '抖音': 'douyin', '快手': 'kuaishou',
                  '视频号': 'channels',
                  '百度网盘': 'baidu', '夸克网盘': 'quark', '123云盘': 'pan123', 'Mega': 'mega', 'Telegram': 'telegram',
                  'BT 种子': 'torrent', 'PikPak': 'pikpak'}
 
 _COLS = ('id', 'title', 'platform', 'uploader', 'url', 'quality', 'filepath', 'size', 'ts', 'section_id', 'orig_title',
-         'kind', 'count')
+         'kind', 'count', 'vkey')
 _BATCH_COLS = ('id', 'provider', 'share_id', 'title', 'url', 'save_dir', 'task_ids', 'ts', 'state', 'record_id')
 _PARSE_COLS = ('id', 'kind', 'pkey', 'title', 'orig_title', 'platform', 'uploader', 'url', 'info', 'count', 'size', 'ts',
                'section_id')
@@ -124,6 +124,10 @@ class History:
                                   'size, ts, custom_title, section_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                                   (PAN, vkey, title, plat, '', url, '', count or 0, size or 0, ts, custom, sec))
             self.conn.execute("DELETE FROM downloads WHERE kind='pan'")
+        if ver < 7:
+            self.conn.execute("UPDATE downloads SET section_id=(SELECT id FROM sections WHERE builtin=1 "
+                              "AND platform='bilibili') WHERE section_id IS NULL AND platform IN "
+                              "('BilibiliCheese','Bilibili') AND kind='video'")
         self._upgrade_web_keys()
         self.conn.execute(f'PRAGMA user_version={SCHEMA}')
 
@@ -152,6 +156,17 @@ class History:
             pass
         count = len(v.info.get('vd_gallery') or []) if task.option.kind == 'gallery' else 0
         meta = details.collect(v.info, task.option)
+        if getattr(task, 'archive_meta', None):
+            meta['archive_layout'] = True
+        if getattr(task, 'burned_path', '') == task.filepath and task.filepath:
+            meta['burned'] = True
+        if os.name == 'nt' and getattr(task, 'status', '') == 'done' and task.option.kind == 'video' and task.filepath:
+            try:
+                st = os.stat(task.filepath)
+                meta['download_identity'] = [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
+                meta['download_time'] = time.time()
+            except OSError:
+                pass
         if getattr(task, 'outputs', None) is not None:
             meta['outputs'] = task.outputs
         return self.add_record(video_key(v.info), v.title, v.platform, v.uploader, v.info.get('webpage_url') or v.url,
@@ -225,7 +240,7 @@ class History:
         """最近的下载记录。title 是显示用的名字（改过名就是新名字），orig_title 是原标题。
         section：None = 全部，0 = 没有分区的，其它 = 某个分区；kind：None = 两类都要，'video' / 'pan' = 只要一类。"""
         sql = ('SELECT id, COALESCE(NULLIF(custom_title, \'\'), title), platform, uploader, url, quality, filepath, size, ts, '
-               "section_id, title, COALESCE(kind, 'video'), COALESCE(count, 0) FROM downloads")
+               "section_id, title, COALESCE(kind, 'video'), COALESCE(count, 0), vkey FROM downloads")
         where, args = [], []
         if kind:
             where.append("COALESCE(kind, 'video')=?")
@@ -251,7 +266,7 @@ class History:
         """按 ID 取一条下载记录，没有返回 None"""
         with self._lock:
             r = self.conn.execute("SELECT id, COALESCE(NULLIF(custom_title, ''), title), platform, uploader, url, quality, filepath, size, "
-                                  "ts, section_id, title, COALESCE(kind, 'video'), COALESCE(count, 0) FROM downloads WHERE id=?",
+                                  "ts, section_id, title, COALESCE(kind, 'video'), COALESCE(count, 0), vkey FROM downloads WHERE id=?",
                                   (int(row_id),)).fetchone()
         return dict(zip(_COLS, r)) if r else None
 
@@ -375,7 +390,12 @@ class History:
             return self.conn.execute(
                 f"SELECT id, pkey, url FROM parses WHERE kind='video' AND {field}=?", (value,)).fetchone()
 
-    def parses(self, search='', limit=500, kind=None, section=None):
+    def video_platforms(self):
+        with self._lock:
+            return self.conn.execute('SELECT platform, COUNT(*) FROM parses WHERE kind=? AND platform IS NOT NULL '
+                                     'GROUP BY platform ORDER BY COUNT(*) DESC, platform', (VIDEO,)).fetchall()
+
+    def parses(self, search='', limit=500, kind=None, section=None, platform=None):
         """解析记录（最近的在前）。title 是显示用的名字，orig_title 是原标题。section：None = 不限，0 = 不在分区里的。"""
         sql = ("SELECT id, kind, pkey, COALESCE(NULLIF(custom_title, ''), title), title, platform, uploader, url, info, "
                'count, size, ts, section_id FROM parses')
@@ -387,6 +407,9 @@ class History:
         if kind:
             where.append('kind=?')
             args.append(kind)
+        if platform:
+            where.append('platform=?')
+            args.append(platform)
         if section == 0:
             where.append('section_id IS NULL')
         elif section:
@@ -400,11 +423,14 @@ class History:
             rows = self.conn.execute(sql, args).fetchall()
         return [dict(zip(_PARSE_COLS, r)) for r in rows]
 
-    def parse_count(self, kind=None, section=None):
+    def parse_count(self, kind=None, section=None, platform=None):
         sql, where, args = 'SELECT COUNT(*) FROM parses', [], []
         if kind:
             where.append('kind=?')
             args.append(kind)
+        if platform:
+            where.append('platform=?')
+            args.append(platform)
         if section:
             where.append('section_id=?')
             args.append(int(section))

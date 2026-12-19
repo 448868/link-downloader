@@ -134,7 +134,7 @@ class SettingsPanel(ui.Overlay):
         nav.setSpacing(2)
         self.navs = {}
         self._page_list = list(PAGES)
-        self._page_list.insert(len(self._page_list) - 1, ('cloud', '谷歌云盘', 'cloud'))
+        self._page_list.insert(len(self._page_list) - 1, ('cloud', '云盘', 'cloud'))
         self._page_list.insert(len(self._page_list) - 1, ('help', '新手帮助', 'help'))
         for key, name, icon in self._page_list:
             n = NavItem(name, icon, height=36)
@@ -173,11 +173,15 @@ class SettingsPanel(ui.Overlay):
 
     # ------------------------------------------------------------ 框架
     def open_at(self, page=None):
-        # 有的设置在别处也能改（输入框下面的「弹幕」「字幕」开关、保存位置，下载卡片上的提示）：换成现在的
+        if not self.isVisible() and hasattr(self, 'reset_cd2'):
+            self.reset_cd2()
+        # 有的设置在别处也能改（输入框下面的「字幕」开关、保存位置，下载卡片上的提示）：换成现在的
         for key, t in self._toggles.items():
             if t.isChecked() != bool(getattr(self.s, key)):
                 t.set_now(bool(getattr(self.s, key)))
+        self.dm_options.setVisible(self.s.save_danmaku)
         self.dir_desc.setText(self.s.download_dir)
+        self.refresh_archive_layout()
         self.refresh_account()
         self.refresh_avatar()
         self.refresh_pan_accounts()
@@ -333,7 +337,7 @@ class SettingsPanel(ui.Overlay):
         self._section(lay, '字号', first=True)
         self._row(lay, '整体字号', '整个软件的文字大小（侧边栏、解析结果、设置、菜单……），按钮和列表会跟着变大',
                   self._font_combo('font_scale', self._SCALES, 200))
-        self._row(lay, '侧边栏字号', '在整体字号的基础上，再单独调侧边栏（分区、最近下载、左下角头像）',
+        self._row(lay, '侧边栏字号', '在整体字号的基础上，再单独调侧边栏（导航、备份状态、左下角头像）',
                   self._font_combo('side_font_scale', self._SCALES, 200))
         self._section(lay, '字体')
         fams = sorted(QFontDatabase.families())
@@ -426,6 +430,17 @@ class SettingsPanel(ui.Overlay):
             self.win.setting_changed('hotkey')
 
     # ------------------------------------------------------------ 下载
+    def refresh_archive_layout(self):
+        from . import gdrive
+        self.archive_layout.setVisible(self.win.use_cd2)
+        base = self.s.download_dir
+        if os.path.basename(os.path.normpath(base)) != gdrive.ROOT_NAME:
+            base = os.path.join(base, gdrive.ROOT_NAME)
+        remote = (self.s.cd2_scope or '令牌根目录').rstrip('/') + '/' + gdrive.ROOT_NAME
+        self.archive_dirs.set_status(f'本地  {base}\\视频分区\\平台\\作者 [UID]\\\n'
+                                     f'云端  {remote}/视频分区/平台/作者 [UID]/\n'
+                                     '缺少 UID 时归入「未识别作者」。旧文件不会自动改名。')
+
     def _page_download(self, lay):
         self._section(lay, '保存', first=True)
         box = QHBoxLayout()
@@ -433,9 +448,20 @@ class SettingsPanel(ui.Overlay):
         box.addWidget(_btn('打开', self.win._open_dir))
         box.addWidget(_btn('更改…', self._change_dir))
         self.dir_desc = self._row(lay, '保存位置', self.s.download_dir, box, tip=False)
-        self._row(lay, '自动分文件夹', '', self._combo('subfolder', SUBFOLDER_MODES.items()))
-        self._row(lay, '文件名格式', '', self._combo('filename_template',
+        self.archive_layout = QWidget()
+        lay.addWidget(self.archive_layout)
+        layout = QVBoxLayout(self.archive_layout)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.archive_dirs = self._row(layout, '本地与云端视频目录', '', tip=False)
+        self._row(layout, '视频文件名', '标题 [作品 ID] [画质].mp4\n多 P 加 P001 等前缀。封装信息写入 JSON，文件名不再标注。', tip=False)
+        other = QWidget()
+        lay.addWidget(other)
+        layout = QVBoxLayout(other)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._row(layout, '其他下载的文件夹', 'CD2 普通视频沿用上方归档规则。这里控制音频、图片、直播等其他下载。', self._combo('subfolder', SUBFOLDER_MODES.items()))
+        self._row(layout, '其他下载的文件名', '普通视频仅在切换至 Google Drive 后使用此模板。', self._combo('filename_template',
                                                      [(k, v[0]) for k, v in FILENAME_TEMPLATES.items()]))
+        self.refresh_archive_layout()
         self._section(lay, '速度')
         self._row(lay, '同时下载的任务数', '多个视频同时下载；网速一般时 2～3 个最合适', self._spin('max_concurrent', 1, 10))
         self._row(lay, '每个文件的连接数', '直链格式（B站、抖音、YouTube、快手等大部分视频）一个文件同时用几条连接下载：'
@@ -454,9 +480,9 @@ class SettingsPanel(ui.Overlay):
         self._row(lay, '抖音实况图', '图文帖里会动的图（实况），下载时每张另存一段同名的短视频。抖音只在网页版给这一部分，'
                   '所以解析抖音图文时会在后台用 Edge / Chrome 打开一下那个帖子（没有窗口，不用登录），慢 2～5 秒；用不着就关掉',
                   self._toggle('douyin_live'))
-        self._row(lay, '同时保存封面', '下载视频时另存一张与视频同名的 JPG（也可以在输入框下方的「封面」开关切换）',
+        self._row(lay, '另存 JPG 封面', '默认关闭。开启后额外保留图片，备份视频时也会上传它。',
                   self._toggle('save_cover'))
-        self._row(lay, '把封面写进视频文件', '资源管理器缩略图、播放器里直接显示封面', self._toggle('embed_cover'))
+        self._row(lay, '内封封面', '默认开启。有封面且格式支持时写入视频，播放器可显示缩略图。', self._toggle('embed_cover'))
         self._section(lay, '网盘下载')
         self.pan_spins = {}
         self._row(lay, '同时下载的文件数', '网盘分享里的文件同时下载几个', self._pan_spin('maxConcurrent', 1, 20))
@@ -502,17 +528,23 @@ class SettingsPanel(ui.Overlay):
         d = QFileDialog.getExistingDirectory(self, '选择保存位置', self.s.download_dir)
         if d and self.win._set_dir(os.path.normpath(d)):
             self.dir_desc.setText(self.s.download_dir)
+            self.refresh_archive_layout()
 
     # ------------------------------------------------------------ 字幕与弹幕
     def _page_danmaku(self, lay):
-        self._section(lay, 'B站弹幕', first=True)
-        self._row(lay, '下载弹幕', '关着时下到的是没有弹幕的原视频；打开后下成什么样，由下面几项决定。和输入框下面的「弹幕」是同一个开关',
-                  self._toggle('save_danmaku'))
-        self._row(lay, '生成「弹幕版」视频', '把弹幕按高帧率画进视频，任何播放器都和网页一样顺滑。关掉后另存一份 .danmaku.ass 弹幕文件，'
-                  'PotPlayer、VLC 打开视频时自动显示，可以在播放器里关',
-                  self._toggle('burn_danmaku'))
-        self._row(lay, '弹幕显示范围', '弹幕挡画面就调小：滚动和顶部的弹幕只出现在画面上方这么大的范围里，底部弹幕还在最下面、行数一样变少；'
-                  '放不下的不显示。只影响以后下载的视频', self._combo('danmaku_area', DANMAKU_AREAS.items(), 300))
+        self._section(lay, '字幕', first=True)
+        self._row(lay, '下载字幕', '优先获取所选语言的可用字幕。没有字幕时仍下载原视频。', self._toggle('save_subs'))
+        self._row(lay, '字幕语言', '默认选择中文和原语言。', self._combo('sub_langs', SUB_LANG_MODES.items(), 300))
+        self._row(lay, '内封字幕', '默认开启。字幕作为独立轨道写入，播放器可切换或关闭，不烧录到画面。内封失败时保留外挂字幕。', self._toggle('embed_subs'))
+        self._section(lay, 'B站弹幕 · 高级选项')
+        self._row(lay, '下载弹幕', '默认关闭。开启后可单独保存 ASS 弹幕文件。', self._toggle('save_danmaku'))
+        self.dm_options = QWidget()
+        lay.addWidget(self.dm_options)
+        self.dm_options.setVisible(self.s.save_danmaku)
+        self._toggles['save_danmaku'].toggled.connect(self.dm_options.setVisible)
+        lay = QVBoxLayout(self.dm_options)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self._row(lay, '生成「弹幕版」视频', '默认关闭。需要开启下载弹幕，会重新编码视频并将弹幕永久画入画面。', self._toggle('burn_danmaku'))
         fps = Combo()
         fps.addItem('60 帧', 60)
         fps.addItem('120 帧（高刷屏更顺，文件更大）', 120)
@@ -528,11 +560,6 @@ class SettingsPanel(ui.Overlay):
                   '关闭后 4K 视频也按上面选的帧率生成', self._toggle('danmaku_4k_60'))
         self._row(lay, '生成弹幕版后保留原视频', '关着时只留弹幕版，省空间；打开后同时保留原视频和外挂弹幕文件',
                   self._toggle('keep_original'))
-        self._section(lay, '字幕')
-        self._row(lay, '下载字幕', 'B站 CC 字幕、YouTube 字幕等，保存为与视频同名的 SRT', self._toggle('save_subs'))
-        self._row(lay, '字幕语言', '「中文 + 原语言」：外语视频同时得到中文和原文两份字幕', self._combo('sub_langs', SUB_LANG_MODES.items(), 300))
-        self._row(lay, '把字幕嵌入视频', '字幕放进视频文件里，不再另存 .srt：PotPlayer、VLC 等打开就有字幕，在播放器的字幕菜单里'
-                  '可以关掉、换语言。只影响以后下载的视频', self._toggle('embed_subs'))
 
     # ------------------------------------------------------------ 通知
     def _page_notify(self, lay):
@@ -944,7 +971,7 @@ class SettingsPanel(ui.Overlay):
         if pending:
             self.core_desc.setText(f'新版本 {pending} 已下载，重启软件后生效。')
             self.update_btn.setText('立即重启')
-        self.about_ver.setText(f'版本 {APP_VERSION} · 解析内核 yt-dlp {ver}')
+        self.about_ver.setText(f'CD2-v13 · 上游 {APP_VERSION} · yt-dlp {ver}')
         self._refresh_deno()
 
     def core_downloaded(self, new):
@@ -1061,6 +1088,24 @@ class SettingsPanel(ui.Overlay):
 
     # ------------------------------------------------------------ 谷歌云盘
     def _page_cloud(self, lay):
+        from .cd2_ui import add_controls
+        service = self._combo('cloud_service', [('google', 'Google Drive'), ('cd2', 'CloudDrive 2')], 200)
+        self._row(lay, '上传服务', '各服务单独保存设置。切换服务只影响新下载。', service)
+        google, cd = QWidget(), QWidget()
+        lay.addWidget(google)
+        lay.addWidget(cd)
+        add_controls(self, cd)
+
+        def switch():
+            google.setVisible(not self.win.use_cd2)
+            cd.setVisible(self.win.use_cd2)
+            self.win.sync_cd2()
+            self.refresh_archive_layout()
+        service.currentIndexChanged.connect(switch)
+        google.setVisible(not self.win.use_cd2)
+        cd.setVisible(self.win.use_cd2)
+        lay = QVBoxLayout(google)
+        lay.setContentsMargins(0, 0, 0, 0)
         self._section(lay, '账号', first=True)
         self.cloud_key_btn = _btn('', self._cloud_import)
         self.cloud_key_row = self._row(lay, '密钥文件', '', self.cloud_key_btn)
@@ -1068,7 +1113,7 @@ class SettingsPanel(ui.Overlay):
         self.cloud_row = self._row(lay, '谷歌账号', '', self.cloud_btn)
         self._cloud_render()
         self._section(lay, '上传')
-        self._row(lay, '怎么上传', '打开输入框下方的「云盘」开关，之后的下载完成后会自动上传；\n'
+        self._row(lay, '怎么上传', '打开输入框下方的「自动上传」开关，之后的下载完成后会自动上传；\n'
                   '已经下好的视频、网盘文件，右键选「上传到谷歌云盘」。进度显示在对应的下载任务上。')
         self._row(lay, '上传后保留本地文件', '关闭后，上传成功的文件会移到回收站（可以从回收站恢复）',
                   self._toggle('cloud_keep_local'), tip=False)
@@ -1163,7 +1208,7 @@ class SettingsPanel(ui.Overlay):
         lay.addSpacing(20)
         text = _label('粘贴分享链接就能下载：视频支持 抖音、快手、视频号、B站、YouTube、X、TikTok 等上千个网站；'
                       '网盘支持 百度网盘、夸克网盘、123云盘、Mega、PikPak 的分享。\n\n'
-                      '这个软件的代码几乎全部由 Claude 编写。图标「星芒落点」和界面风格都是向 Claude 应用致敬的原创设计，'
+                      '基于 MoyerZhang-Claude 的链接解析下载器定制，增加 CloudDrive 2 视频归档和 JSON 清单。原版图标和风格向 Claude 致敬，'
                       '不是 Anthropic 的官方作品，本项目与 Anthropic 没有任何官方关系。', 'rowDesc', wrap=True)
         text.setStyleSheet(f'font-size: {theme.fs(13)}px;')
         lay.addWidget(text)
@@ -1205,8 +1250,7 @@ class SettingsPanel(ui.Overlay):
         self._row(lay, '新手帮助', '每个功能怎么用、常见问题', _btn('打开', lambda: self.show_page('help')))
         self._section(lay, '软件更新')
         self.app_check_btn = _btn('检查更新', self._check_app)
-        self.app_update_row = self._row(lay, f'当前版本 {APP_VERSION}', '新版本发布在 GitHub。用安装包装的可以在软件里直接下载并安装；'
-                                        '免安装版下载新的压缩包，解压成一个新的文件夹来用。设置和历史记录都会保留',
+        self.app_update_row = self._row(lay, f'上游版本 {APP_VERSION}', '此处只检查上游更新。直接安装上游版会覆盖 CD2 定制功能，请使用对应的定制版升级。',
                                         self.app_check_btn)
         self._row(lay, '启动时检查软件新版本', '有新版本时在侧边栏左下角提示，可以选择跳过某个版本', self._toggle('check_app_update'))
         self._section(lay, '数据')
@@ -1254,7 +1298,7 @@ class SettingsPanel(ui.Overlay):
             self.win.show_update(rel)
         else:
             self.app_check_btn.setText('检查更新')
-            self.app_update_row.title.setText(f'当前版本 {APP_VERSION} · 已经是最新版')
+            self.app_update_row.title.setText(f'上游 {APP_VERSION} · 未检测到更新')
 
     def _import_legacy(self):
         """2.1 之前的版本把数据放在程序文件夹里：选那个文件夹，把设置、历史、登录信息、头像搬过来。"""

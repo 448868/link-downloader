@@ -149,11 +149,6 @@ class HistoryPage:
         if move_parse:
             self.history.move_parses([move_parse['id']], sid)
             move = move_parse
-        self.expanded_sections.add(sid)
-        head = self.sec_headers[kind]
-        if not head.open:
-            head.open = True
-            self.settings.extra['sections_open' if kind == VIDEO else 'pan_sections_open'] = True
         self._after_history_change()
         self.notify(f'已新建{what}分区「{dlg.name}」' + ('，已移进去' if move else '，右键记录可以「移至分区」'), 'ok')
 
@@ -164,7 +159,7 @@ class HistoryPage:
         m.addSeparator()
         if s['builtin']:
             m.addAction(ic('edit'), '重命名分区…', lambda: self._edit_section(s))
-            m.addAction(ic('eye_off'), '从侧边栏移除', lambda: self._hide_section(s))
+            m.addAction(ic('eye_off'), '从筛选栏隐藏', lambda: self._hide_section(s))
             hint = m.addAction(f'{s["name"]} 的视频下载后会自动放进来' if s['kind'] == VIDEO
                                else f'解析过的{s["name"]}分享会自动放进来')
             hint.setEnabled(False)
@@ -174,31 +169,18 @@ class HistoryPage:
         m.exec(pos)
 
     def _hide_section(self, s):
-        """内置分区不能删（同平台的下载会自动放进去），但可以不在侧边栏显示"""
+        """内置分区不能删（同平台的下载会自动放进去），但可以在筛选栏隐藏"""
         self.history.set_section_hidden(s['id'], True)
+        if self.hist_section == s['id']:
+            self.hist_section = None
         self._after_history_change()
         title = '视频分区' if s['kind'] == VIDEO else '网盘分区'
-        self.notify(f'已从侧边栏移除「{s["name"]}」，里面的记录还在。想找回：点「{title}」右边的 +，再点「已移除」')
-
-    def _side_header_menu(self, kind, pos):
-        """「视频分区 / 网盘分区」标题的右键菜单：新建分区、找回移除的分区"""
-        m = ui.popup_menu(self)
-        ic = lambda name: icons.icon(name, c('text2'))   # noqa: E731
-        title = '视频分区' if kind == VIDEO else '网盘分区'
-        m.addAction(ic('folder_plus'), f'新建{title}…', lambda: self._new_section(kind=kind))
-        hidden = [s for s in self.sections.values() if s['kind'] == kind and s.get('hidden')]
-        if hidden:
-            m.addSeparator()
-            head = m.addAction('移除过的分区（点一下放回侧边栏）')
-            head.setEnabled(False)
-            for s in hidden:
-                m.addAction(ic(s['icon']), s['name'], lambda s=s: self._unhide_section(s))
-        m.exec(pos)
+        self.notify(f'已从筛选栏隐藏「{s["name"]}」，里面的记录还在。可从「{title}」菜单恢复')
 
     def _unhide_section(self, s):
         self.history.set_section_hidden(s['id'], False)
         self._after_history_change()
-        self.notify(f'「{s["name"]}」已放回侧边栏')
+        self.notify(f'「{s["name"]}」已恢复显示')
 
     def _edit_section(self, s):
         dlg = FolderDialog(self, '编辑分区', s['name'], s['icon'], icon_editable=not s['builtin'])
@@ -220,6 +202,7 @@ class HistoryPage:
         """「查看全部」：打开历史记录页，只看这个分区（sid 为 None = 全部解析记录）。
         视频分区里是下载好的视频，网盘分区里是网盘分享的解析记录。"""
         kind = self.sections.get(sid, {}).get('kind') if sid else None
+        self.hist_platform = None
         self.hist_section = sid
         self.hist_mode = 'downloads' if kind == VIDEO else 'parses'
         self.hist_kind = kind if kind == PAN else None
@@ -227,6 +210,7 @@ class HistoryPage:
 
     def _show_downloads(self):
         """「查看全部下载好的视频」"""
+        self.hist_platform = None
         self.hist_mode, self.hist_section, self.hist_kind = 'downloads', None, None
         self._go('history')
 
@@ -261,17 +245,14 @@ class HistoryPage:
         self._hist_timer.timeout.connect(lambda: self._refresh_history(reset=True))
         hv.addSpacing(8)
         hv.addWidget(self.hist_search)
-        # 按分区筛选
-        chips = clear_widget()
-        self.hist_filters = QHBoxLayout(chips)
-        self.hist_filters.setContentsMargins(0, 4, 0, 4)
+        hv.addSpacing(6)
+        self.hist_filters = QHBoxLayout()
         self.hist_filters.setSpacing(6)
-        fsa = scroll_area(chips, bar='overlay')      # 只横着滚：右边不用留竖滚动条的位置
-        fsa.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        fsa.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        fsa.setFixedHeight(48)
-        hv.addSpacing(4)
-        hv.addWidget(fsa)
+        hv.addLayout(self.hist_filters)
+        self.hist_groups = QHBoxLayout()
+        self.hist_groups.setSpacing(8)
+        hv.addLayout(self.hist_groups)
+        hv.addSpacing(8)
         v.addWidget(centered(head, COLUMN, (32, 0, 32, 0)))
         col = clear_widget()
         self.hist_list = QVBoxLayout(col)
@@ -319,7 +300,7 @@ class HistoryPage:
         badge.show()
 
     def _history_scope(self):
-        return self.hist_mode, self.hist_kind, self.hist_section, self.hist_search.text().strip()
+        return self.hist_mode, self.hist_kind, self.hist_section, self.hist_platform, self.hist_search.text().strip()
 
     def _search_changed(self):
         self._hist_gen += 1
@@ -332,7 +313,7 @@ class HistoryPage:
         self.hist_pick.setVisible(ready and bool(self.hist_rows))
         self.hist_pick.setEnabled(not self.hist_submitting)
         self.hist_pick.setText('取消多选' if self.hist_picking else '多选解析')
-        self.hist_clear_btn.setVisible(not self.hist_picking)
+        self.hist_clear_btn.setVisible(not (self.hist_picking or self.hist_section or self.hist_platform or self.hist_search.text().strip()))
         for row in self.hist_rows:
             row.pick.setVisible(self.hist_picking)
             if self.hist_picking:
@@ -377,12 +358,14 @@ class HistoryPage:
             self._pick_history(False)
         if reset:
             self._hist_limit = 150
+            self.hist_scroll.verticalScrollBar().setValue(0)
         if not self.history:
             self.hist_count.setText('历史记录不可用')
             return
         self._hist_gen += 1
         gen = self._hist_gen
         search = self.hist_search.text().strip()
+        platform = self.hist_platform
         section, mode, kind_sel, limit = self.hist_section, self.hist_mode, self.hist_kind, self._hist_limit
         h = self.history
         grid = mode == 'downloads' and self.settings.library_view == 'grid'
@@ -399,10 +382,10 @@ class HistoryPage:
                 metas = h.details([r['id'] for r in recs[:limit]]) if grid else {}
             else:
                 kind = None if sec else kind_sel
-                recs = h.parses(search, limit=limit + 1, kind=kind, section=sec_id)
-                total = h.parse_count(kind, sec_id)
+                recs = h.parses(search, limit=limit + 1, kind=kind, section=sec_id, platform=platform)
+                total = h.parse_count(kind, sec_id, platform=platform)
             counts = {None: h.parse_count(), VIDEO: h.parse_count(kind=VIDEO), PAN: h.parse_count(kind=PAN),
-                      'downloads': h.count(kind=VIDEO)}
+                      'downloads': h.count(kind=VIDEO), 'platforms': h.video_platforms()}
             return {'secs': secs, 'recs': recs, 'total': total, 'counts': counts, 'search': search, 'limit': limit,
                     'metas': metas if grid else None}
 
@@ -440,6 +423,7 @@ class HistoryPage:
         recs = recs[:limit]
         self.hist_count.setText(head + (f'；找到 {len(recs)}{"+" if more else ""} 条' if search else ''))
         self.hist_clear_btn.setText('清空下载记录' if downloads else '清空历史')
+        self.hist_clear_btn.setVisible(not (self.hist_section or self.hist_platform or search))
         self.hist_view.setVisible(downloads)
         i = 0
         if m['metas'] is not None and recs:
@@ -501,45 +485,74 @@ class HistoryPage:
         sec = self.sections.get(self.hist_section)
         downloads = self.hist_mode == 'downloads'
         kind = None if downloads else (sec['kind'] if sec else self.hist_kind)
-        chips = [(f'全部 {counts[None]}', 'list', not downloads and kind is None, lambda: self._filter_kind(None)),
-                 (f'视频 {counts[VIDEO]}', 'film', not downloads and kind == VIDEO, lambda: self._filter_kind(VIDEO)),
-                 (f'网盘 {counts[PAN]}', 'folder', not downloads and kind == PAN and sec is None,
-                  lambda: self._filter_kind(PAN)),
-                 (f'已下载的视频 {counts["downloads"]}', 'download', downloads and sec is None,
-                  self._show_downloads_here)]
-        group = VIDEO if downloads else (PAN if kind == PAN else None)
-        if group:
-            chips.append(None)           # 分隔
-            chips += [(f'{s["name"]} {s["count"]}', s['icon'], s['id'] == self.hist_section,
-                       lambda sid=s['id']: self._filter_history(sid))
-                      for s in self.sections.values() if s['kind'] == group]
-        for item in chips:
-            if item is None:
-                bar = QFrame()
-                bar.setFixedSize(1, 20)
-                col = c('border_strong')
-                bar.setStyleSheet(f'background: rgba({col.red()}, {col.green()}, {col.blue()}, {col.alpha()});')
-                self.hist_filters.addSpacing(4)
-                self.hist_filters.addWidget(bar, 0, Qt.AlignVCenter)
-                self.hist_filters.addSpacing(4)
-                continue
-            text, icon, on, slot = item
-            chip = Chip(text, icon, checkable=True, height=32)
+        chips = [(f'全部解析 {counts[None]}', not downloads and kind is None, lambda: self._filter_kind(None)),
+                 (f'视频 {counts[VIDEO]}', kind == VIDEO, lambda: self._filter_kind(VIDEO)),
+                 (f'网盘 {counts[PAN]}', kind == PAN, lambda: self._filter_kind(PAN)),
+                 (f'已下载 {counts["downloads"]}', downloads, self._show_downloads_here)]
+        for title, on, slot in chips:
+            chip = Chip(title, checkable=True)
             chip.setChecked(on)
             chip.clicked.connect(lambda _=False, f=slot: f())
             self.hist_filters.addWidget(chip)
         self.hist_filters.addStretch(1)
+        self._clear_layout(self.hist_groups)
+        if kind == VIDEO:
+            platforms = ui.Combo()
+            platforms.addItem('全部视频平台', None)
+            for name, count in counts['platforms']:
+                platforms.addItem(f'{name}  ·  {count}', name)
+            platforms.setCurrentIndex(max(0, platforms.findData(self.hist_platform)))
+            platforms.activated.connect(lambda: self._filter_platform(platforms.currentData()))
+            self.hist_groups.addWidget(platforms)
+        for group, name in ((VIDEO, '视频分区'), (PAN, '网盘分区')):
+            selected = sec and sec['kind'] == group
+            title = f'{name} · {sec["name"]}' if selected else name
+            control = button(title, icon='folder')
+            control.setToolTip('视频分区筛选已下载的视频' if group == VIDEO else '网盘分区筛选分享链接')
+            control.clicked.connect(lambda _=False, k=group, b=control: self._section_picker(k, b))
+            self.hist_groups.addWidget(control)
+        if sec:
+            manage = button('管理分区')
+            manage.clicked.connect(lambda: self._section_menu(sec, manage.mapToGlobal(manage.rect().bottomLeft())))
+            self.hist_groups.addWidget(manage)
+        self.hist_groups.addStretch(1)
+
+    def _filter_platform(self, platform):
+        self.hist_platform = platform
+        self._refresh_history(reset=True)
+
+    def _section_picker(self, kind, anchor):
+        menu = ui.popup_menu(self)
+        menu.addAction('全部已下载视频' if kind == VIDEO else '全部网盘分享',
+                       self._show_downloads_here if kind == VIDEO else lambda: self._filter_kind(PAN))
+        menu.addSeparator()
+        for sec in self.sections.values():
+            if sec['kind'] == kind and not sec.get('hidden'):
+                action = menu.addAction(icons.icon(sec['icon'], c('text2')),
+                                        f'{sec["name"]}    {sec["count"]}',
+                                        lambda _=False, sid=sec['id']: self._filter_history(sid))
+                action.setCheckable(True)
+                action.setChecked(self.hist_section == sec['id'])
+        menu.addSeparator()
+        menu.addAction('新建分区…', lambda: self._new_section(kind=kind))
+        for sec in self.sections.values():
+            if sec['kind'] == kind and sec.get('hidden'):
+                menu.addAction('恢复显示 · ' + sec['name'], lambda _=False, s=sec: self._unhide_section(s))
+        menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
 
     def _filter_kind(self, kind):
+        self.hist_platform = None
         self.hist_mode, self.hist_kind, self.hist_section = 'parses', kind, None
         self._refresh_history(reset=True)
 
     def _show_downloads_here(self):
+        self.hist_platform = None
         self.hist_mode, self.hist_kind, self.hist_section = 'downloads', None, None
         self._refresh_history(reset=True)
 
     def _filter_history(self, sid):
         kind = self.sections.get(sid, {}).get('kind') if sid else None
+        self.hist_platform = None
         self.hist_section = sid
         self.hist_mode = 'downloads' if kind == VIDEO else 'parses'
         if kind == PAN:
@@ -579,7 +592,7 @@ class HistoryPage:
             return
         if self.hist_mode == 'downloads':
             if not ui.confirm(self, '清空全部视频下载记录？', '只删除记录，不会删除已下载的文件。'
-                              '侧边栏「最近下载」和视频分区里的记录也会清空。', ok='清空', danger=True):
+                              '视频分区里的下载记录也会清空。', ok='清空', danger=True):
                 return
             self.history.clear()
         else:

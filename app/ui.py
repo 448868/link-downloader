@@ -807,8 +807,18 @@ class PlatformTag(QWidget):
     def __init__(self, name, parent=None):
         super().__init__(parent)
         self.name = name or '未知'
-        self._font = px_font(12)        # 自己留一份：套上样式表以后 self.font() 会变成 13px，字就顶到右边框了
-        self.setFixedSize(QFontMetrics(self._font).horizontalAdvance(self.name) + 26, 22)
+        self.setFont(px_font(12))
+        self._fit_label()
+
+    def _fit_label(self):
+        fm = self.fontMetrics()
+        text_width = max(fm.horizontalAdvance(self.name), fm.boundingRect(self.name).width())
+        self.setFixedSize(19 + text_width + 11, max(22, fm.height() + 4))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.FontChange, QEvent.StyleChange):
+            self._fit_label()
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -821,8 +831,8 @@ class PlatformTag(QWidget):
         p.setBrush(QColor(PLATFORM_COLORS.get(self.name, P['text3'])))
         p.drawEllipse(QRectF(9, self.height() / 2 - 3, 6, 6))
         p.setPen(c('text2'))
-        p.setFont(self._font)
-        p.drawText(QRectF(19, 0, self.width() - 22, self.height()), int(Qt.AlignVCenter | Qt.AlignLeft), self.name)
+        p.setFont(self.font())
+        p.drawText(QRectF(19, 0, self.width() - 26, self.height()), int(Qt.AlignVCenter | Qt.AlignLeft), self.name)
 
 
 # ---------------------------------------------------------------- 平滑滚动

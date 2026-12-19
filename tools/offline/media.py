@@ -767,7 +767,7 @@ class SectionTwiceTest(unittest.TestCase):
         manager.add = manager.tasks.append
         self.win = types.SimpleNamespace(
             rows={1: types.SimpleNamespace(state='ok', video=video, combo=None)}, manager=manager, settings=core_settings(), task_row={},
-            notify=lambda text, *a: self.said.append(text), cloud_wanted=lambda: False, _history_of=lambda v: self.recs)
+            notify=lambda text, *a: self.said.append(text), cloud_wanted=lambda: False, cd2_target=lambda: None, _history_of=lambda v: self.recs)
         self.win._ask_again = lambda *a: gui.MainWindow._ask_again(self.win, *a)
         self.pick = dict(section=(10.0, 20.0), precise=False)
 
@@ -1303,13 +1303,13 @@ class SameNameTest(unittest.TestCase):
         history = History(':memory:')
         self.addCleanup(history.conn.close)
         sent = []
-        host = Mock(history=history)
+        host = Mock(history=history, use_cd2=False)
         host._batch_done = 0
         host._bg = lambda work, *a: work()
         host._task_path = lambda t: t.filepath
         host.cloud_account.return_value = 'test'
         host.cloud_upload_task = lambda task: CloudMixin.cloud_upload_task(host, task)
-        host._cloud_add = lambda paths, *_: sent.extend(paths)
+        host._cloud_add = lambda paths, *_, **kw: sent.extend(paths)
         with patch('app.task_files._move_new', side_effect=OSError('已占用')):
             self.manager._download(source)
         source.video.info['formats'][0]['url'] += '?token=DEMO_ONLY'
@@ -1934,6 +1934,7 @@ class SameNameTest(unittest.TestCase):
         task = self.task(1)
         url = task.video.url.rsplit('/', 1)[0]
         self.settings.embed_cover = False
+        self.settings.embed_subs = False  # Exercise separate attachments even with CD2 defaults.
         task.save_cover = True
         task.video.info.update(thumbnail=url + '/1.jpg', subtitles={'zh': [{'url': url + '/1.srt', 'ext': 'srt'}]})
         self.data['/1.srt'] = b'1\n00:00:00,000 --> 00:00:00,500\nTest\n'
@@ -1945,8 +1946,8 @@ class SameNameTest(unittest.TestCase):
         self.assertEqual(task.status, core.DONE, task.error)
         self.assertEqual(user.read_bytes(), b'user')
         sent = {}
-        host = types.SimpleNamespace(_task_path=lambda t: t.filepath, _cloud_refresh_task=lambda *_: None,
-                                     _cloud_add=lambda paths, *_: sent.update((Path(p), Path(p).read_bytes()) for p, _ in paths))
+        host = types.SimpleNamespace(use_cd2=False, _task_path=lambda t: t.filepath, _cloud_refresh_task=lambda *_: None,
+                                     _cloud_add=lambda paths, *_, **kw: sent.update((Path(p), Path(p).read_bytes()) for p, _ in paths))
         CloudMixin.cloud_upload_task(host, task)
         self.assertEqual(sent, {self.dest / ('同名 [120p] (2)' + ext): self.data['/1' + src]
                                 for ext, src in [('.mp4', '.mp4'), ('.jpg', '.jpg'), ('.zh.srt', '.srt')]})

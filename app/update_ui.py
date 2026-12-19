@@ -71,8 +71,8 @@ def installed_copy():
 
 
 def can_install(rel):
-    return bool(installed_copy() and rel.get('digest') and rel.get('download')
-                and (rel.get('name') or '').endswith('-setup.exe'))
+    # CD2 builds only link to the upstream release notes.
+    return False
 
 
 def clean_downloads():
@@ -259,8 +259,8 @@ class UpdateDialog(ui.Dialog):
         for b, fn in ((self.go_btn, self._go), (self.later_btn, self._later)):
             b.clicked.disconnect()
             b.clicked.connect(fn)
-        if not self.direct and getattr(sys, 'frozen', False) and installed_copy():
-            self._set_status('GitHub 没有给出这个安装包的校验值，为安全起见不自动安装：请到下载页手动下载。')
+        if not self.direct:
+            self._set_status('CD2 定制版仅提示官方更新。安装官方版会覆盖定制功能。')
         self.sig = _Sig()
         self.sig.progress.connect(self._on_progress)
         self.sig.done.connect(self._on_done)

@@ -33,7 +33,7 @@ def probe(path):
     try:
         got = json.loads(subprocess.run([ff, '-v', 'error', '-show_entries',
                                          'stream=codec_type,codec_name,width,height,avg_frame_rate,color_transfer:'
-                                         'stream_disposition=attached_pic:stream_side_data=side_data_type:format=duration,bit_rate',
+                                         'stream_tags=language:stream_disposition=attached_pic:stream_side_data=side_data_type:format=duration,bit_rate',
                                          '-of', 'json', path], capture_output=True, timeout=30, creationflags=_NO_WINDOW).stdout or b'{}')
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
@@ -41,6 +41,13 @@ def probe(path):
     fmt = got.get('format') or {}
     out = {'dur': num(fmt.get('duration')), 'rate': num(fmt.get('bit_rate')), 'ac': ''}
     for s in got.get('streams') or []:
+        if s.get('codec_type') in ('audio', 'subtitle'):
+            out.setdefault('tracks', []).append({'type': s['codec_type'], 'codec': s.get('codec_name', ''),
+                                                  'language': (s.get('tags') or {}).get('language', '')})
+        if s.get('codec_type') == 'subtitle':
+            out['subtitle'] = True
+        if (s.get('disposition') or {}).get('attached_pic'):
+            out['cover'] = True
         if s.get('codec_type') == 'audio' and not out['ac']:
             out['ac'] = s.get('codec_name') or ''
         elif s.get('codec_type') == 'video' and 'vc' not in out and not (s.get('disposition') or {}).get('attached_pic'):
@@ -109,6 +116,8 @@ class LibraryCovers(QObject):
     def _find(self, rec, meta):
         url, path = meta.get('thumb') or '', rec.get('filepath') or ''
         data = self.thumbs.raw_data(url) if url else None
+        if not data and rec.get('vkey'):
+            data = self.thumbs.raw_data('history:' + rec['vkey'])
         if data:
             return QImage.fromData(data)
         if os.path.isdir(path):                 # 图文：第一张图

@@ -1,7 +1,7 @@
 """谷歌云盘备份的界面部分（混入 MainWindow，和 PanMixin 一样）。
 
 入口（都只在配置了谷歌云盘、并连接了账号时出现）：
-- 输入框下的「云盘」开关：打开后，之后开始的下载（视频和网盘）下完会同时上传；
+- 输入框下的「自动上传」开关：打开后，之后开始的下载（视频和网盘）下完会同时上传；
 - 右键菜单「上传到谷歌云盘」：下载页的任务、已下载的视频、网盘批次——已经下好的文件随时补传；
 - 上传进度显示在对应的任务 / 批次上（「云盘 45%」「已传到云盘」），全部传完弹一句提示。
 上传任务按 group 归类：task:<任务ID>:<随机编号> / batch:<网盘批次ID> / rec:<下载记录ID>。
@@ -34,6 +34,8 @@ class CloudMixin:
         self.cloud = None
         self.cloud_drive = None
         self.chip_cloud = None
+        self.cd2_queue = None
+        self.sync_cd2()
         self._cloud_sig = _CloudSignals()
         self._cloud_sig.changed.connect(self._cloud_on_change)
         self._cloud_attempted = set()
@@ -48,6 +50,54 @@ class CloudMixin:
         self._cloud_announced = set()
         self._cloud_rec_views = {}      # 下载记录 ID → [显示进度的函数]（侧边栏、已下载的视频列表）
         self._cloud_activate()
+
+    @property
+    def use_cd2(self):
+        return self.settings.cloud_service == 'cd2'
+
+    def cd2_target(self):
+        s = self.settings
+        if self.use_cd2 and s.cd2_upload and s.cd2_configured and self.cd2_queue:
+            return s.cd2_url
+
+    def sync_cd2(self):
+        if self.cd2_queue:
+            self.cd2_queue.close()
+        if self.use_cd2:
+            from .cd2 import Queue
+            from PySide6.QtWidgets import QApplication
+            if self.cd2_queue is None:
+                try:
+                    self.cd2_queue = Queue(on_change=self.bridge.backup_changed.emit)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    log.warning('CD2 队列无法读取，已暂停上传')
+                    return
+                QApplication.instance().aboutToQuit.connect(self.cd2_queue.close)
+            if self.settings.cd2_configured:
+                url = self.settings.cd2_url
+
+                def changed(scope, stop):
+                    def apply():
+                        if stop.is_set() or not self.use_cd2 or self.settings.cd2_url != url:
+                            return
+                        self.settings.cd2_scope = scope
+                        self.settings._cd2_authors = {
+                            (r['archive']['platform'], r['archive']['uid']): r['parts'][-1]
+                            for r in self.cd2_queue.rows() if r['url'] == url and r.get('scope') == scope
+                            and r.get('archive') and r['archive'].get('uid') and len(r['parts']) == 4
+                            and r['parts'][-1].endswith(' [UID-' + r['archive']['uid'] + ']')
+                            and os.path.basename(r['parts'][-1]) == r['parts'][-1]}
+                        panel = getattr(self, 'settings_panel', None)
+                        if panel and hasattr(panel, 'show_cd2_scope'):
+                            panel.show_cd2_scope()
+                            panel.refresh_archive_layout()
+                        if getattr(self, 'page', '') == 'backup':
+                            self.backup.reload()
+                    self.bridge.ui_call.emit(apply)
+                self.cd2_queue.settings = self.settings
+                self.cd2_queue.start(url, changed)
+        self._cloud_sync_chip()
+        self.bridge.backup_changed.emit()
 
     def _cloud_activate(self):
         """导入过密钥文件（gdrive\\client.json）才启用上传队列"""
@@ -77,26 +127,69 @@ class CloudMixin:
         return bool(self.cloud and self.cloud_drive.auth.logged_in)
 
     def _cloud_chip(self, Chip):
-        """输入框下的「云盘」开关（连接了谷歌账号才显示）"""
-        self.chip_cloud = Chip('云盘', 'cloud_up', checkable=True,
-                               tip='下载完成后同时上传到谷歌云盘（已下载的文件可以右键「上传到谷歌云盘」）')
-        self.chip_cloud.setChecked(self.settings.cloud_upload)
-        self.chip_cloud.toggled.connect(lambda on: self._toggle_setting('cloud_upload', on))
+        self.chip_cloud = Chip('自动上传', 'cloud_up', checkable=True)
+        self.chip_cloud.toggled.connect(self._toggle_auto_upload)
         return self.chip_cloud
 
+    def _toggle_auto_upload(self, on):
+        ready = (self.settings.cd2_configured and self.cd2_queue) if self.use_cd2 else self.cloud_ready
+        if on and not ready:
+            self._cloud_sync_chip()
+            self._open_settings('cloud')
+            self.notify('请先连接当前选择的云盘，再开启自动上传')
+            return
+        key = 'cd2_upload' if self.use_cd2 else 'cloud_upload'
+        self._toggle_setting(key, on)
+        panel = getattr(self, 'settings_panel', None)
+        if self.use_cd2 and panel and hasattr(panel, 'cd2_auto'):
+            panel.cd2_auto.setChecked(on)
+        self._cloud_sync_chip()
+
     def _cloud_sync_chip(self):
-        if self.chip_cloud is not None:
-            self.chip_cloud.setVisible(self.cloud_ready)
+        if self.chip_cloud is None:
+            return
+        service = 'CloudDrive 2' if self.use_cd2 else 'Google Drive'
+        enabled = self.settings.cd2_upload if self.use_cd2 else self.settings.cloud_upload
+        chip = self.chip_cloud
+        chip.blockSignals(True)
+        chip.setChecked(enabled)
+        chip.blockSignals(False)
+        chip.setToolTip(f'新下载完成后自动上传到 {service}。已下载文件可手动备份。')
+        chip.setAccessibleName(f'自动上传到 {service}')
+        chip.update()
+        self.bridge.backup_changed.emit()
 
     def cloud_account(self):
         return gdrive.account_key(self.cloud_drive.auth) if self.cloud_ready else ''
 
     def cloud_wanted(self):
         """现在开始的下载要不要同时上传"""
-        return self.cloud_ready and self.settings.cloud_upload
+        return not self.use_cd2 and self.cloud_ready and self.settings.cloud_upload
 
     # ------------------------------------------------------------ 加入上传
-    def _cloud_add(self, paths, folder_of, title, group, expected=0, manual=False):
+    def _cloud_add(self, paths, folder_of, title, group, expected=0, manual=False, archive_meta=None):
+        if self.use_cd2:
+            from .cd2 import Problem
+            if not self.cd2_queue or not self.settings.cd2_configured:
+                self.notify('请先在云盘设置中保存 CD2 连接', 'error')
+                return 0
+            count = 0
+            bundle = None
+            if paths and not group.startswith('batch:'):
+                bundle = (os.path.splitext(os.path.basename(paths[0]))[0], os.urandom(8).hex())
+            for p in paths:
+                try:
+                    count += self.cd2_queue.add(p, folder_of(p), group, self.settings.cd2_url,
+                                                '/', bundle, self.settings.cd2_scope, archive_meta)
+                except (Problem, OSError, ValueError) as e:
+                    self.notify(str(e) if isinstance(e, Problem) else '无法加入 CD2 队列', 'error')
+            if count:
+                self.notify(f'已加入 CD2 队列 · {count} 个文件，进度见「云盘备份」', 'ok')
+            elif paths:
+                self.notify('已有备份记录，可在「云盘备份」或「已清除」中查看')
+            else:
+                self.notify('文件已变化或不可用，请重新选择文件', 'error')
+            return count
         if not self.cloud_ready:
             self.notify('请先在 设置 → 谷歌云盘 里连接谷歌账号', 'error')
             return 0
@@ -111,6 +204,19 @@ class CloudMixin:
             self.notify(report.empty_message(), 'error' if report.skipped else 'info')
         return n
 
+    def _cd2_outputs(self, outputs, primary):
+        paths = [p for p, _ in outputs if p == primary or self.settings.save_cover
+                 or not p.lower().endswith(('.jpg', '.jpeg', '.png', '.webp'))]
+        if primary not in paths:
+            return []
+        paths.insert(0, paths.pop(paths.index(primary)))
+        return paths
+
+    def _with_sidecars(self, path, outputs=None):
+        if not path or not os.path.isfile(path):
+            return []
+        return self._cd2_outputs(output_paths(outputs, str(path)), str(path))
+
     def _task_path(self, task):
         if task.burned_path and os.path.exists(task.burned_path):
             return task.burned_path       # 只保留弹幕版时，实际留下的是弹幕版
@@ -119,16 +225,34 @@ class CloudMixin:
     def cloud_upload_task(self, task, manual=False):
         path = self._task_path(task)
         folder = gdrive.video_folder(task.video.platform, time.time())
-        self._cloud_add(output_paths(task.outputs, path), lambda p: folder, task.video.title, task.cloud_group,
-                        len(task.outputs or []) or 1, manual)
+        meta = None
+        if self.use_cd2 and task.option.kind == 'video' and path:
+            from . import archive, details, core
+            v = task.video
+            meta = archive.metadata(v.platform, v.title, v.uploader, task.tag,
+                                    details.collect(v.info, task.option), v.info.get('webpage_url') or v.url)
+            if getattr(task, 'archive_meta', None):
+                meta = dict(task.archive_meta)
+                archive.from_layout(meta, path)
+            meta['burned'] = bool(task.burned_path == path)
+            meta['managed'] = task.status == core.DONE and not manual
+        paths = output_paths(task.outputs, path)
+        if self.use_cd2:
+            paths = self._cd2_outputs(paths, path)
+        self._cloud_add(paths, lambda p: folder, task.video.title, task.cloud_group,
+                        len(task.outputs or []) or 1, manual, archive_meta=meta)
         self._cloud_refresh_task(task.id)
 
     def cloud_upload_record(self, h):
         folder = gdrive.video_folder(h['platform'], h['ts'])
         title = h.get('title') or os.path.basename(h['filepath'] or '')
+        from . import archive
         meta = self.history.details([h['id']]).get(h['id'], {})
         paths = output_paths(meta.get('outputs'), h['filepath'])
-        self._cloud_add(paths, lambda p: folder, title, f'rec:{h["id"]}', len(meta.get('outputs') or []) or 1, True)
+        if self.use_cd2:
+            paths = self._cd2_outputs(paths, h["filepath"])
+        self._cloud_add(paths, lambda p: folder, title, f'rec:{h["id"]}', len(meta.get('outputs') or []) or 1, True,
+                        archive_meta=archive.record(h, self.history) if self.use_cd2 else None)
         self._cloud_refresh_rec(h['id'])
 
     # ------------------------------------------------------------ 下载记录上的进度
@@ -177,7 +301,11 @@ class CloudMixin:
 
         def folder_of(p):
             rel = os.path.relpath(os.path.dirname(p), b.save_dir) if b.save_dir else ''
+            if self.use_cd2 and (os.path.isabs(rel) or '..' in rel.split(os.sep)):
+                raise ValueError('invalid relative folder')
             return gdrive.pan_folder(b.provider_name, b.ts, '' if rel.startswith('..') else rel)
+        if self.use_cd2:
+            paths = [p for p, _ in paths]
         self._cloud_add(paths, folder_of, b.title, f'batch:{b.id}', batch_file_count(tasks), manual)
         self._cloud_refresh_batch(b.id)
 
@@ -193,6 +321,11 @@ class CloudMixin:
             log.warning('保存待备份批次失败：%s', exc)
 
     def cloud_batch_finished(self, b):
+        """网盘批次全部下完：开始下载时开着「云盘」开关的，现在上传"""
+        if self.use_cd2:
+            if self.cd2_target() and getattr(b, 'cd2_target', None) == self.cd2_target():
+                self.cloud_upload_batch(b)
+            return
         """只有原账号接手。保留标记直到后台队列写入成功，进程中断后可再交接。"""
         owner = self.cloud_account()
         if not owner or self._cloud_flags.get(str(b.id)) != owner or b.id in self._cloud_attempted:
@@ -215,24 +348,28 @@ class CloudMixin:
 
     # ------------------------------------------------------------ 菜单
     def cloud_task_menu(self, m, task):
-        if self.cloud:
+        if self.use_cd2 or self.cloud:
             paths = output_paths(task.outputs, self._task_path(task))
             self.cloud_menu(m, [p for p, _ in paths], lambda: self.cloud_upload_task(task, manual=True))
 
     def cloud_record_menu(self, m, h):
-        if self.cloud:
+        if self.use_cd2 or self.cloud:
             outputs = self.history.details([h['id']]).get(h['id'], {}).get('outputs')
             paths = output_paths(outputs, h['filepath'])
             self.cloud_menu(m, [p for p, _ in paths], lambda: self.cloud_upload_record(h))
 
     def cloud_batch_menu(self, m, b):
-        if self.cloud:
+        if self.use_cd2 or self.cloud:
             paths = [p for p, _ in batch_paths(b.tasks(self.pan))]
             self.cloud_menu(m, paths, lambda: self.cloud_upload_batch(b, manual=True))
 
     def cloud_menu(self, m, paths, upload):
         """右键菜单里加「上传到谷歌云盘」或「在谷歌云盘中查看」"""
-        if self.cloud is None or not paths:
+        if self.use_cd2:
+            if any(p and os.path.isfile(p) for p in paths):
+                m.addAction(icons.icon('cloud_up', c('text2')), '上传到 CloudDrive 2', upload)
+            return
+        if self.cloud is None:
             return
         ic = icons.icon('cloud_up', c('text2'))
         done = [self.cloud.uploaded_info(p) for p in paths if p]

@@ -247,6 +247,10 @@ class DownloadManager:
     # 实际下载 ----------------------------------------------------------
     @staticmethod
     def _outtmpl(task, s):
+        if (getattr(s, 'cloud_service', '') == 'cd2' and task.option.kind == 'video'
+                and not task.live and task.option.convert != 'gif'):
+            from ..archive import video_template
+            return video_template(task, s)
         from ..task_files import output_template
         return output_template(task, s, core._now_name)
 

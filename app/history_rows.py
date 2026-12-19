@@ -7,7 +7,7 @@ from . import core
 from .history import PAN
 from .theme import c
 from .ui import IconButton, PlatformTag
-from .widgets import ElidedLabel
+from .widgets import ElidedLabel, HistoryCover
 from .fmt import fmt_ago
 from .ui_kit import reveal_in_explorer, clear_widget
 
@@ -19,19 +19,13 @@ class HistoryRow(QWidget):
         super().__init__()
         self.win, self.h = win, h
         self.setAttribute(Qt.WA_Hover)
-        self.setFixedHeight(62)
+        self.setFixedHeight(80)
         # 文件还在不在：历史页是后台线程查好放在 h['exists'] 里的（下载目录在机械盘 / 移动硬盘 / 网络位置时查起来慢）
         exists = h['exists'] if 'exists' in h else (bool(h['filepath']) and os.path.exists(h['filepath']))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 8, 10, 8)
         lay.setSpacing(12)
-        tag_box = clear_widget()
-        tag_box.setFixedWidth(92)
-        tl = QHBoxLayout(tag_box)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.addWidget(PlatformTag(h['platform']))
-        tl.addStretch(1)
-        lay.addWidget(tag_box, 0, Qt.AlignVCenter)
+        lay.addWidget(HistoryCover(win.thumbs, h['vkey'], h['filepath'] if exists else ''))
         col = QVBoxLayout()
         col.setSpacing(2)
         title = ElidedLabel(h['title'] or h['url'], 'rowLabel')
@@ -46,7 +40,10 @@ class HistoryRow(QWidget):
             bits.append('已传到云盘')
         col.addWidget(title)
         meta = ElidedLabel('  ·  '.join(b for b in bits if b), 'meta')
-        col.addWidget(meta)
+        info = QHBoxLayout()
+        info.addWidget(PlatformTag(h['platform']))
+        info.addWidget(meta, 1)
+        col.addLayout(info)
         win.cloud_watch_record(h['id'], meta, lambda t, base=[b for b in bits if b and b != '已传到云盘']: meta.set_full_text(
             '  ·  '.join(base + ([f'云盘 {t}' if t[0].isdigit() else f'云盘{"上传失败" if t == "失败" else "等待上传"}']
                                  if t else ['已传到云盘'] if win.cloud_uploaded(h['filepath']) else []))))
@@ -103,7 +100,7 @@ class ParseRow(QWidget):
         self.win, self.rec = win, rec
         self.setAttribute(Qt.WA_Hover)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(62)
+        self.setFixedHeight(62 if rec['kind'] == PAN else 80)
         pan_rec = rec['kind'] == PAN
         self.pick = QCheckBox()
         self.pick.setAccessibleName('选择解析记录 ' + (rec['title'] or rec['url']))
@@ -112,13 +109,10 @@ class ParseRow(QWidget):
         lay.addWidget(self.pick)
         lay.setContentsMargins(12, 8, 10, 8)
         lay.setSpacing(12)
-        tag_box = clear_widget()
-        tag_box.setFixedWidth(92)
-        tl = QHBoxLayout(tag_box)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.addWidget(PlatformTag(rec['platform']))
-        tl.addStretch(1)
-        lay.addWidget(tag_box, 0, Qt.AlignVCenter)
+        if pan_rec:
+            lay.addWidget(PlatformTag(rec['platform']))
+        else:
+            lay.addWidget(HistoryCover(win.thumbs, rec['pkey']))
         col = QVBoxLayout()
         col.setSpacing(2)
         title = ElidedLabel(rec['title'] or rec['url'], 'rowLabel')
@@ -127,7 +121,11 @@ class ParseRow(QWidget):
         bits = ['网盘分享' if pan_rec else '视频', rec['info'] or '', f'「{sec["name"]}」分区' if sec and not sec['builtin'] else '',
                 fmt_ago(rec['ts'])]
         col.addWidget(title)
-        col.addWidget(ElidedLabel('  ·  '.join(b for b in bits if b), 'meta'))
+        info = QHBoxLayout()
+        if not pan_rec:
+            info.addWidget(PlatformTag(rec['platform']))
+        info.addWidget(ElidedLabel('  ·  '.join(b for b in bits if b), 'meta'), 1)
+        col.addLayout(info)
         lay.addLayout(col, 1)
         self.ops = clear_widget()
         oh = QHBoxLayout(self.ops)
